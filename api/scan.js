@@ -1,29 +1,29 @@
 const MODEL_CANDIDATES = [
-  'gemini-3.6-flash',
-  'gemini-3.7-flash',
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash'
+  'gemini-2.5-flash',
+  'gemini-3.6-flash',
+  'gemini-3.7-flash'
 ];
 
-const EXTRACT_PROMPT = `Bạn là giáo viên chuyên Toán - Hóa - Sinh Việt Nam. Hãy đọc và TÁCH RIÊNG từng câu hỏi trong ảnh đề thi này thành các câu hỏi trắc nghiệm A/B/C/D độc lập (hoặc đúng dạng gốc nếu là Đúng/Sai 4 ý, Trả lời ngắn, Tự luận), tự động phân loại, chọn đáp án đúng và viết lời giải chi tiết bằng tiếng Việt.
+const EXTRACT_PROMPT = `Bạn là giáo viên chuyên Toán - Hóa - Sinh Việt Nam. Hãy đọc và TÁCH RIÊNG từng câu hỏi trong ảnh đề thi này thành các câu hỏi trắc nghiệm A/B/C/D độc lập (hoặc đúng dạng gốc nếu là Đúng/Sai 4 ý, Trả lời ngắn), tự động phân loại, chọn đáp án đúng và viết lời giải NGẮN GỌN (1-2 câu) bằng tiếng Việt.
 
 QUY TẮC CẮT HÌNH:
-- Nếu câu hỏi đó có hình vẽ, biểu đồ, bảng số liệu, phả hệ hoặc sơ đồ minh họa đi kèm trong ảnh, hãy trả về "imageBox": [ymin, xmin, ymax, xmax] là tọa độ chuẩn hóa 0-1000 bao trọn CHỈ hình minh họa của đúng câu đó.
-- Nếu câu hỏi chỉ có chữ (không có hình riêng), đặt "imageBox": null. KHÔNG lấy cả trang đề.
+- Nếu câu hỏi có hình vẽ, biểu đồ, bảng số liệu, phả hệ hoặc sơ đồ minh họa riêng, trả về "imageBox": [ymin, xmin, ymax, xmax] (tọa độ chuẩn hóa 0-1000 bao trọn CHỈ hình minh họa của đúng câu đó).
+- Nếu câu hỏi chỉ có chữ, đặt "imageBox": null. KHÔNG lấy cả trang đề.
 
-Chỉ trả về DUY NHẤT một mảng JSON hợp lệ (không thêm văn bản ngoài JSON) theo cấu trúc:
+Chỉ trả về DUY NHẤT mảng JSON hợp lệ:
 [
   {
     "subject": "Toán" | "Hóa" | "Sinh",
-    "topic": "Tên chuyên đề ngắn gọn",
+    "topic": "Chuyên đề ngắn gọn",
     "difficulty": "Nhận biết" | "Thông hiểu" | "Vận dụng" | "Vận dụng cao",
     "format": "mcq",
-    "stem": "Nội dung câu hỏi tách riêng (có thể dùng thẻ <sub>, <sup>)",
+    "stem": "Nội dung câu hỏi (dùng <sub>, <sup> nếu có công thức)",
     "options": ["Phương án A", "Phương án B", "Phương án C", "Phương án D"],
     "correctIndex": 0,
-    "answerText": "Nội dung đáp án đúng",
+    "answerText": "Đáp án đúng",
     "imageBox": [ymin, xmin, ymax, xmax] hoặc null,
-    "explanation": "Lời giải chi tiết, dễ hiểu"
+    "explanation": "Lời giải ngắn gọn"
   }
 ]`;
 
@@ -55,42 +55,54 @@ export default async function handler(req, res) {
     let lastErr = '';
 
     for (const model of MODEL_CANDIDATES) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { text: EXTRACT_PROMPT + hintText },
-              { inline_data: { mime_type: mimeType, data: cleanBase64 } }
-            ]
-          }],
-          generationConfig: { responseMimeType: 'application/json' }
-        })
-      });
-
-      if (resp.ok) {
-        data = await resp.json();
-        usedModel = model;
-        break;
-      }
-
-      const errText = await resp.text();
-      lastErr = `(${resp.status}) ${errText.slice(0, 180)}`;
-      if (resp.status !== 404 && !/model.*not found|deprecated|shutdown|unsupported/i.test(errText)) {
-        return res.status(resp.status).json({
-          error: `Lỗi từ Gemini API ${lastErr}`
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 11000);
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        const resp = await fetch(url, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: EXTRACT_PROMPT + hintText },
+                { inline_data: { mime_type: mimeType, data: cleanBase64 } }
+              ]
+            }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              maxOutputTokens: 2048
+            }
+          })
         });
+        clearTimeout(timer);
+
+        if (resp.ok) {
+          data = await resp.json();
+          usedModel = model;
+          break;
+        }
+
+        const errText = await resp.text();
+        lastErr = `(${resp.status}) ${errText.slice(0, 180)}`;
+        if (resp.status !== 404 && !/model.*not found|deprecated|shutdown|unsupported/i.test(errText)) {
+          return res.status(resp.status).json({
+            error: `Lỗi từ Gemini API ${lastErr}`
+          });
+        }
+      } catch (fetchErr) {
+        clearTimeout(timer);
+        lastErr = fetchErr?.name === 'AbortError' ? `${model} phản hồi quá 11s` : (fetchErr?.message || 'Lỗi mạng');
       }
     }
 
     if (!data) {
-      return res.status(502).json({
-        error: `Không tìm thấy model khả dụng. Chi tiết: ${lastErr}`
+      return res.status(504).json({
+        error: `Máy chủ AI phản hồi chậm hoặc model không khả dụng. Chi tiết: ${lastErr}`
       });
     }
 
