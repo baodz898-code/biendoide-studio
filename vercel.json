@@ -1,0 +1,11 @@
+{
+  "outputDirectory": "public",
+  "functions": {
+    "api/scan.js": {
+      "maxDuration": 30
+    },
+    "api/questions.js": {
+      "maxDuration": 15
+    }
+  }
+}

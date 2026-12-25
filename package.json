@@ -1,0 +1,10 @@
+{
+  "name": "biendoide-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "description": "BiếnĐổiĐề Studio — Ngân hàng & Biến đổi đề thi Toán, Hóa, Sinh công khai (Vercel + Supabase + Gemini Vision)"
+}
