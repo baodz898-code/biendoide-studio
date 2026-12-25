@@ -1,3 +1,4 @@
+// Ưu tiên model Flash-Lite siêu nhanh để tránh lỗi 504 timeout trên Vercel
 const MODEL_CANDIDATES = [
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
@@ -31,3 +32,113 @@ Chỉ trả về DUY NHẤT mảng JSON hợp lệ:
     "explanation": "Lời giải ngắn gọn"
   }
 ]`;
+
+function safeParseJsonArray(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch (e) {
+    const start = cleaned.indexOf('[');
+    const end = cleaned.lastIndexOf(']');
+    if (start !== -1 && end > start) {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1));
+      return Array.isArray(parsed) ? parsed : [parsed];
+    }
+    throw e;
+  }
+}
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Chỉ hỗ trợ phương thức POST.' });
+  }
+
+  const apiKey = (process.env.GEMINI_API_KEY || '').replace(/\s+/g, '');
+  if (!apiKey) {
+    return res.status(503).json({
+      error: 'Máy chủ chưa được gắn biến môi trường GEMINI_API_KEY trên Vercel.'
+    });
+  }
+
+  try {
+    const { imageBase64, mimeType = 'image/jpeg', subjectHint = 'auto' } = req.body || {};
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      return res.status(400).json({ error: 'Thiếu dữ liệu ảnh (imageBase64).' });
+    }
+
+    const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+    const hintText = subjectHint && subjectHint !== 'auto'
+      ? `\nGợi ý môn học ưu tiên: ${subjectHint}.`
+      : '';
+
+    let data = null;
+    let usedModel = '';
+    let lastErr = '';
+
+    for (const model of MODEL_CANDIDATES) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 11000);
+      try {
+        const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){model}:generateContent`;
+        const resp = await fetch(url, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: EXTRACT_PROMPT + hintText },
+                { inline_data: { mime_type: mimeType, data: cleanBase64 } }
+              ]
+            }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              maxOutputTokens: 2048
+            }
+          })
+        });
+        clearTimeout(timer);
+
+        if (resp.ok) {
+          data = await resp.json();
+          usedModel = model;
+          break;
+        }
+
+        const errText = await resp.text();
+        lastErr = `(${resp.status}) ${errText.slice(0, 180)}`;
+        if (resp.status !== 404 && !/model.*not found|deprecated|shutdown|unsupported/i.test(errText)) {
+          return res.status(resp.status).json({
+            error: `Lỗi từ Gemini API ${lastErr}`
+          });
+        }
+      } catch (fetchErr) {
+        clearTimeout(timer);
+        lastErr = fetchErr?.name === 'AbortError' ? `${model} phản hồi quá 11s` : (fetchErr?.message || 'Lỗi mạng');
+      }
+    }
+
+    if (!data) {
+      return res.status(504).json({
+        error: `Máy chủ AI phản hồi chậm hoặc model không khả dụng. Chi tiết: ${lastErr}`
+      });
+    }
+
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const items = safeParseJsonArray(rawText);
+
+    return res.status(200).json({ model: usedModel, items });
+  } catch (err) {
+    return res.status(500).json({
+      error: 'Không thể xử lý ảnh trên máy chủ: ' + (err?.message || 'Lỗi không xác định')
+    });
+  }
+}
