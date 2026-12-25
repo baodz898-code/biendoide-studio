@@ -84,7 +84,7 @@ export default async function handler(req, res) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 11000);
       try {
-        const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){model}:generateContent`;
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent';
         const resp = await fetch(url, {
           method: 'POST',
           signal: controller.signal,
